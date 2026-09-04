@@ -45,8 +45,44 @@ simulation:
     maxGrade: 16   # Max grade, if the training app specifies a higher grade, we limit the calculation to this value
     mRider: 83     # Mass of the rider
     mBike: 9       # Mass of the bike
-    p: 1.225       # Air density in kg/m^3 (1.225 at 15°C at sea level)
+    p: 1.2041      # Air density in kg/m^3 (unified with incyclist/devices reference)
     e: 0.97        # Drive train efficiency
+
+# Which Daum protocol/transport to use.
+# protocol: classic | premium | auto (auto tries Premium V00 first, falls back to Classic 0x11)
+# transport: serial | tcpip (Premium only - Classic is serial-only)
+bike:
+    protocol: 'auto'
+    transport: 'serial'
+    host: ''
+    port: 51955
+
+# Rider profile sent to the bike (Classic 0x24 / Premium M70 PERSON_SET)
+user:
+    sex: 'M'         # M | F
+    age: 35
+    length: 180      # cm
+    weight: 80       # kg
+
+bikeType: 'race'    # race | mountain | allround
+
+premium:
+    port:
+        baudrate: 9600
+        dataBits: 8
+        parity: 'none'
+        stopBits: 1
+    ackTimeout: 11000
+    ackRetries: 5
+    nakRetryDelay: 100
+    responseTimeout: 10000
+    checksumRetries: 5
+    pollInterval: 1000
+    startRetries: 5
+    startRetryTimeout: 1500
+    defaultGear: 10
+    detectTimeout: 2000     # short ACK timeout used only for the initial auto-detect probe (V00)
+    detectRetries: 1
 
 gears:
     circumference: 210
@@ -130,6 +166,8 @@ daumCommands:
     get_PersonData: '74'
     get_PersonData1: '75'
     ctrl_Sound: 'D3'
+    set_BikeType: '69'
+    set_Slope: '55'
 
 daumRanges:
       min_speed: 0

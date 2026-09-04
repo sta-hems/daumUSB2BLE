@@ -9,7 +9,7 @@ const Logger = require('./logger');
 const fs = require('fs');
 const config = require('yaml').parse(fs.readFileSync('config.yml', 'utf8'));
 
-const DaumUSB = require('./USB/daumUSB');
+const DaumUSB = require('./USB/daumBike');
 const DaumSIM = require('./daumSIM');
 const DaumBLE = config.mock.BLE ? require('./mock/daumBLE') : require('./BLE/daumBLE');
 const DaumAnt = config.mock.Ant? require('./mock/daumAnt') : require('./ant/daumAnt');

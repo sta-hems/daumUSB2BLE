@@ -15,6 +15,26 @@ const priorityLevel = {
   HIGH: 2,
 };
 
+// Classic cockpit type codes (0x73 getVersion response, byte 10) - see incyclist/devices classic/utils.ts getCockpit()
+const COCKPIT_TYPES = {
+  10: 'Cardio',
+  20: 'Fitness',
+  30: 'Vita De Luxe',
+  40: '8008',
+  42: '8008 TRS',
+  50: '8080',
+  60: 'Therapie',
+  100: '8008 TRS Pro',
+  160: '8008 TRS3',
+  141: 'ergo_lyps Cardio Pro',
+};
+
+function between(v, min, max) {
+  if (v < min) return min;
+  if (v > max) return max;
+  return v;
+}
+
 class daumUSB {
   constructor() {
     this.port = null;
@@ -118,24 +138,51 @@ class daumUSB {
     if (config.mock.daumUSB) {
       // skip start up sequence
       setTimeout(() => this.getRunData(), config.timeouts.start);
-    } else {
-      setTimeout(() => {
-        // reset to program 0
+      return;
+    }
+
+    // startup order per Daum Classic spec: reset -> setProg(0) -> setPerson -> setBikeType
+    // -> startProg -> setGear -> slope:0 -> runData poll
+    const steps = [
+      () => {
+        this.emitter.emit('key', '[daumUSB.js] - reset device');
+        this.resetDevice();
+      },
+      () => {
         this.emitter.emit('key', '[daumUSB.js] - setProgram to 0');
         this.setProgram(config.daumRanges.manual_program);
+      },
+      () => {
+        this.emitter.emit('key', '[daumUSB.js] - setPerson');
+        this.setPerson();
+      },
+      () => {
+        this.emitter.emit('key', '[daumUSB.js] - setBikeType');
+        this.setBikeType(config.bikeType);
+      },
+      () => {
+        this.emitter.emit('key', '[daumUSB.js] - startProg');
+        this.startProg();
+      },
+      () => {
+        // reset the gears
+        // this forces daum cockpit to change gears instead of power when using the buttons or the jog wheel
+        this.setGear(config.daumRanges.min_gear);
+        this.emitter.emit('key', '[daumUSB.js] - setGear to minimum gear');
+      },
+      () => {
+        this.setSlope(0);
+        this.emitter.emit('key', '[daumUSB.js] - setSlope to 0');
+      },
+    ];
 
-        setTimeout(() => {
-          // reset the gears
-          // this forces daum cockpit to change gears instead of power when using the buttons or the jog wheel
-          this.setGear(config.daumRanges.min_gear);
-          this.emitter.emit('key', '[daumUSB.js] - setGear to minimum gear');
+    steps.forEach((step, idx) => setTimeout(step, config.timeouts.start * (idx + 1)));
 
-          logger.info('start up complete');
-          // get run data after successful start up sequence
-          setTimeout(() => this.getRunData(), config.timeouts.start);
-        }, config.timeouts.start);
-      }, config.timeouts.start);
-    }
+    setTimeout(() => {
+      logger.info('start up complete');
+      // get run data after successful start up sequence
+      this.getRunData();
+    }, config.timeouts.start * (steps.length + 1));
   };
 
   /**
@@ -231,6 +278,54 @@ class daumUSB {
         case config.daumCommands.set_Prog + this.daumCockpitAdress:
           this.acknowledgeCommand(config.daumCommands.set_Prog + this.daumCockpitAdress);
           logger.debug('set program response detected');
+          break;
+
+        case config.daumCommands.reset_Device + this.daumCockpitAdress:
+          this.acknowledgeCommand(config.daumCommands.reset_Device + this.daumCockpitAdress);
+          logger.debug('reset device response detected');
+          break;
+
+        case config.daumCommands.start_Prog + this.daumCockpitAdress:
+          this.acknowledgeCommand(config.daumCommands.start_Prog + this.daumCockpitAdress);
+          logger.debug('start program response detected');
+          break;
+
+        case config.daumCommands.set_BikeType + this.daumCockpitAdress:
+          this.acknowledgeCommand(config.daumCommands.set_BikeType + this.daumCockpitAdress);
+          logger.debug('set bike type response detected');
+          break;
+
+        case config.daumCommands.set_Slope + this.daumCockpitAdress:
+          this.acknowledgeCommand(config.daumCommands.set_Slope + this.daumCockpitAdress);
+          logger.debug('set slope response detected');
+          break;
+
+        case config.daumCommands.get_Version + this.daumCockpitAdress:
+          this.acknowledgeCommand(config.daumCommands.get_Version + this.daumCockpitAdress);
+          if (states.length >= 11) {
+            const cockpitName = COCKPIT_TYPES[states[10]] || 'Unknown';
+            logger.info('getVersion - cockpit: ' + cockpitName);
+            this.emitter.emit('key', '[daumUSB.js] - cockpit: ' + cockpitName);
+          }
+          break;
+
+        case config.daumCommands.ser_Person + this.daumCockpitAdress:
+          this.acknowledgeCommand(config.daumCommands.ser_Person + this.daumCockpitAdress);
+          if (this.lastPersonCmd) {
+            const mismatch = this.lastPersonCmd.some((v, i) => {
+              if (states[i] === v) return false;
+              // 400W cap on some Fitness devices: powerLimit index echoes 0 or 80 (400/5) instead of the requested value
+              if (i === 10 && v >= 160 && (states[i] === 0 || states[i] === 80)) return false;
+              return true;
+            });
+            if (mismatch) {
+              logger.warn('setPerson response mismatch - possible communication glitch');
+              this.emitter.emit('error', '[daumUSB.js] - setPerson response mismatch');
+            } else {
+              logger.debug('setPerson response verified');
+            }
+            this.lastPersonCmd = null;
+          }
           break;
 
         case config.daumCommands.run_Data + this.daumCockpitAdress:
@@ -539,6 +634,85 @@ class daumUSB {
     this.setDaumCommand(config.daumCommands.set_Gear, this.daumCockpitAdress, gear, priorityLevel.HIGH);
   };
 
+  /**
+   * Resets device to a known state (0x12)
+   */
+  resetDevice() {
+    this.setDaumCommand(config.daumCommands.reset_Device, this.daumCockpitAdress, 'none', priorityLevel.HIGH);
+  };
+
+  /**
+   * Starts the currently set program (0x21)
+   */
+  startProg() {
+    this.setDaumCommand(config.daumCommands.start_Prog, this.daumCockpitAdress, 'none', priorityLevel.HIGH);
+  };
+
+  /**
+   * Sets the bike type - race/triathlon vs mountain (0x69)
+   */
+  setBikeType(bikeType) {
+    const bikeVal = bikeType === 'mountain' ? 1 : 0;
+    const bytes = Buffer.from([
+      parseInt(config.daumCommands.set_BikeType, 16),
+      parseInt(this.daumCockpitAdress, 16),
+      0,
+      0,
+      bikeVal,
+    ]);
+    this.write(bytes, priorityLevel.HIGH);
+  };
+
+  /**
+   * Sets the slope in % as a little-endian float (0x55)
+   */
+  setSlope(slope) {
+    const buffer = Buffer.alloc(6);
+    buffer.writeUInt8(parseInt(config.daumCommands.set_Slope, 16), 0);
+    buffer.writeUInt8(parseInt(this.daumCockpitAdress, 16), 1);
+    buffer.writeFloatLE(slope, 2);
+    this.write(buffer, priorityLevel.HIGH);
+  };
+
+  /**
+   * Requests serial number and cockpit type (0x73)
+   */
+  getVersion() {
+    this.setDaumCommand(config.daumCommands.get_Version, this.daumCockpitAdress, 'none', priorityLevel.MEDIUM);
+  };
+
+  /**
+   * Sends rider profile - age/sex/length/weight (0x24), using config.user
+   */
+  setPerson() {
+    const user = config.user || {};
+    const age = user.age !== undefined ? user.age : 30;
+    const gender = user.sex === 'F' ? 1 : (user.sex === 'M' ? 0 : 2);
+    const length = between(Math.round(user.length !== undefined ? user.length : 180), 100, 220);
+    const weight = between(Math.round((user.weight !== undefined ? user.weight : 80)) + 10, 10, 250); // +10 = bike weight
+    const maxPower = 800;
+
+    const cmd = [
+      parseInt(config.daumCommands.ser_Person, 16),
+      parseInt(this.daumCockpitAdress, 16),
+      0,
+      age,
+      gender,
+      length,
+      weight,
+      0, // body fat
+      0, // coaching: fitness
+      3, // coaching: training frequency
+      Math.round(maxPower / 5), // power limit
+      0, // hrm limit
+      0, // time limit
+      0, // dist limit
+      0, // calc limit
+    ];
+
+    this.lastPersonCmd = cmd;
+    this.write(Buffer.from(cmd), priorityLevel.HIGH);
+  };
 
   /**
    * Prepares Cockpit-Address for further use

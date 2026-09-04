@@ -2,11 +2,16 @@
 * forked from https://github.com/uhulahen/daumUSB2BLE
 * updated and fixed to work with the current version of Zwift on modern linux
 * extended with broadcasting of ride metrics via ANT+
+* extended with support for the Daum Premium/Medical protocol (e.g. ergo_bike Premium 8i), over
+  USB/RS232 or TCP/IP, in addition to the original Classic protocol (8008 TRS, TRS Pro, TRS3, 8080,
+  Cardio, Fitness, Vita De Luxe, Therapie, ergo_lyps Cardio Pro) - see [configure bike
+  protocol](#configure-bike-protocol) below
 
 ## prerequisites
-* RS232 to USB converter
-* RS232 custom gender changer or "programing cable" like specified from DAUM
-  * If your bike didn't come with one, or you've lost it, you can build your own as specified [here](https://bikeboard.at/forum/topic/1564-schnittstellenkabel-rs-232-an-pc/#comment-2424750)
+* for Classic bikes (RS232): an RS232 to USB converter, plus a Daum "programming cable" (or a
+  custom-built one, see [here](https://bikeboard.at/forum/topic/1564-schnittstellenkabel-rs-232-an-pc/#comment-2424750))
+* for Premium bikes over TCP/IP (e.g. 8i): just the bike's IP address on your local network - no
+  cable needed
 * Bluetooth 4 LE capable bluetooth adapter (if you have a Raspberry Pi 3 or later, no adapter is needed)
 * Raspberry Pi 3 or newer if you want to control the gears via GPIO
 * Garmin ANT+ adapter, if you want to send workout metrics via ANT+ (e.g. to a smartwatch)
@@ -57,6 +62,31 @@ gearbox: // this are the gear ratios used for each gear
     g13: 4.17
     g14: 4.55
 ```
+
+### configure bike protocol
+* ergoFACE supports both the Classic protocol (8008 TRS, TRS Pro, TRS3, 8080, Cardio, Fitness, Vita De Luxe, Therapie, ergo_lyps Cardio Pro) and the Premium/Medical ASCII protocol (SW>=1.316), over serial or TCP/IP
+* by default `protocol: 'auto'` tries the Premium handshake first and falls back to Classic if the bike doesn't answer
+```
+bike:
+    protocol: 'auto'   // classic | premium | auto
+    transport: 'serial' // serial | tcpip (Premium only)
+    host: ''             // Premium over TCP/IP, e.g. the bike's IP address
+    port: 51955
+
+user:
+    sex: 'M'    // M | F
+    age: 35
+    length: 180 // cm
+    weight: 80  // kg
+
+bikeType: 'race' // race | mountain | allround
+```
+* some Premium bikes ACK `X70`/`M71`/`M72` but never answer them, even though the cockpit display
+  reports a firmware version above the documented `>=1.380`/`>=2.000` thresholds - this happens when
+  the underlying control unit's protocol engine is on an older version than the display firmware.
+  ergoFACE detects this automatically (one failed `X70` request) and falls back to composing the
+  same telemetry from `X00` (speed/slope/distance/time) + `S21` (cadence) + `S23` (power) instead;
+  gear is unavailable in that case. No configuration needed - this is fully automatic.
 
 ### configure GPIOs for shifting gears
 * if you want to use 2 external buttons for shifting gears, edit the parameters in config.yml to fit yours
@@ -121,10 +151,12 @@ This site is used to toggle between ERG and SIM mode and toggle between switchin
 * toggle set Power / switch gears
 * toggle socket messages - key / raw / error
 
-## current features 0.6.4 BETA
+## current features 0.7.0
 ### common
 * advanced webserver with dashboard and log messages based on Bootstrap v4.1.3
 * apps recognize BLE (Bluetooth low energy) GATT FTM (Fitness machine) and CPC (Cycling power and cadence) service
+* supports Daum Classic (8008 TRS and siblings, USB/RS232) and Daum Premium/Medical (e.g. 8i, USB or
+  TCP/IP) bikes; `protocol: 'auto'` detects which one is connected automatically
 ### in ZWIFT
 * ERG mode is fully implemented (FTMS control point), can be switched in workouts via ZWIFT app.
 * SIM mode is fully implemented (FTMS control point) and physics simulation based on parameters send from ZWIFT and parameters input by the user - see section "launch"
@@ -134,6 +166,15 @@ This site is used to toggle between ERG and SIM mode and toggle between switchin
 ### tested apps
 * FULL GAZ - SIM mode working; no rpm
 * ZWIFT - ERG mode working; SIM mode working; all signals working
+
+### known limitations
+* the BLE device name is currently always advertised as "DAUM Ergobike 8008 TRS", regardless of
+  which protocol (Classic/Premium) is actually connected
+* some Premium units answer the basic commands (`V00`/`Y00`/`V70`/`S20`/`S21`/`S23`/`X00`/`U10`/...)
+  but never respond to the newer `X70`/`M71`/`M72`/`M70` commands, even though the cockpit display
+  reports a firmware version above the documented thresholds - ergoFACE falls back automatically to
+  composing telemetry from `X00`+`S21`+`S23` in that case (see [configure bike
+  protocol](#configure-bike-protocol)); gear read/set is unavailable on those units
 
 # outlook / features to be developed
 * start NodeJS server and raspberry in access point / hotspot mode to connect via mobile device and scan for your local Wi-Fi and enter credentials
