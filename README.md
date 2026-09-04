@@ -1,181 +1,212 @@
 # ergoFACE
-* forked from https://github.com/uhulahen/daumUSB2BLE
-* updated and fixed to work with the current version of Zwift on modern linux
-* extended with broadcasting of ride metrics via ANT+
-* extended with support for the Daum Premium/Medical protocol (e.g. ergo_bike Premium 8i), over
-  USB/RS232 or TCP/IP, in addition to the original Classic protocol (8008 TRS, TRS Pro, TRS3, 8080,
-  Cardio, Fitness, Vita De Luxe, Therapie, ergo_lyps Cardio Pro) - see [configure bike
-  protocol](#configure-bike-protocol) below
 
-## prerequisites
-* for Classic bikes (RS232): an RS232 to USB converter, plus a Daum "programming cable" (or a
-  custom-built one, see [here](https://bikeboard.at/forum/topic/1564-schnittstellenkabel-rs-232-an-pc/#comment-2424750))
-* for Premium bikes over TCP/IP (e.g. 8i): just the bike's IP address on your local network - no
-  cable needed
-* Bluetooth 4 LE capable bluetooth adapter (if you have a Raspberry Pi 3 or later, no adapter is needed)
-* Raspberry Pi 3 or newer if you want to control the gears via GPIO
-* Garmin ANT+ adapter, if you want to send workout metrics via ANT+ (e.g. to a smartwatch)
-* nodejs
-  * see https://nodejs.org/en/
-  * version 20 works for me (NOTE: older version down to node 16 may also work)
+Turns a Daum ergobike into a Bluetooth LE smart trainer, so apps like Zwift can control and read
+from it directly — no separate turbo trainer needed. Runs on a Raspberry Pi (or any Linux box with
+Bluetooth LE) sitting between your bike and your training app.
 
+* Originally built for the Daum 8008 TRS (**Classic** protocol, USB/RS232)
+* Also supports Daum **Premium/Medical** bikes (e.g. ergo_bike Premium 8i) over USB or TCP/IP
+* Broadcasts ride metrics over **ANT+** in addition to BLE
+* Forked from [uhulahen/daumUSB2BLE](https://github.com/uhulahen/daumUSB2BLE), updated to work with
+  current Zwift on modern Linux
 
-## setup
+## Contents
 
-### install
-* install the dependencies using `npm ci`
-* follow the steps of the bleno setup https://github.com/abandonware/bleno#linux
-* ensure your user has permissions to access the USB serial adapter (in Arch Linux this requires the `uucp` group)
-* ensure the USB serial adapter is available at the configured path with a udev rule like this (adapt the device and vendor id for your serial adapter):
-```
-SUBSYSTEM=="tty", ATTRS{idVendor}=="067b", ATTRS{idProduct}=="23a3", SYMLINK+="ttyDaumUsbSerial", MODE="0660", GROUP="uucp"
-```
-* if you want to broadcast ride metrics via ANT+, you have to add a udev rule similar to the following to allow access to the ANT+ stick (adapt the device and vendor id for your stick):
-```
-SUBSYSTEM=="usb", ATTR{idVendor}=="0fcf", ATTR{idProduct}=="1009", MODE="0660", GROUP="uucp"
-```
+* [Supported bikes](#supported-bikes)
+* [Prerequisites](#prerequisites)
+* [Installation](#installation)
+* [Configuration](#configuration)
+  * [Bike protocol](#bike-protocol)
+  * [SIM mode / physics](#sim-mode--physics)
+  * [GPIO gear shifters](#gpio-gear-shifters)
+* [Running it](#running-it)
+  * [Manually](#manually)
+  * [As a service (autostart on boot)](#as-a-service-autostart-on-boot)
+* [Web dashboard](#web-dashboard)
+* [Features](#features)
+* [Known limitations](#known-limitations)
+* [Roadmap](#roadmap)
 
-### configure sim
-* if SIM mode is a feature you want to use, edit the parameters in config.yml to fit you
-* the default values for gear rations match those specified by Daum for the 8008 TRS
-  * if you have a different model, you may want to change them
-  * if the configured gear ratios don't match the Daum ones, everything will still behave correctly but the speed displayed on the bike will be incorrect
-```
-simulation:
-    maxGrade: 16 // maximum grade, higher than this, will be cut
-    mRider: 78 // weight of you, the rider
-    mBike: 9 // weight of your bike
+## Supported bikes
 
-gearbox: // this are the gear ratios used for each gear
-    g1: 1.36
-    g2: 1.48
-    g3: 1.62
-    g4: 1.79
-    g5: 2.00
-    g6: 2.17
-    g7: 2.38
-    g8: 2.63
-    g9: 2.94
-    g10: 3.33
-    g11: 3.57
-    g12: 3.85
-    g13: 4.17
-    g14: 4.55
-```
+| Protocol | Models | Connection |
+|---|---|---|
+| **Classic** | 8008 TRS, TRS Pro, TRS3, 8080, Cardio, Fitness, Vita De Luxe, Therapie, ergo_lyps Cardio Pro | USB/RS232 |
+| **Premium/Medical** | e.g. ergo_bike Premium 8i (device software ≥ 1.316) | USB/RS232 or TCP/IP |
 
-### configure bike protocol
-* ergoFACE supports both the Classic protocol (8008 TRS, TRS Pro, TRS3, 8080, Cardio, Fitness, Vita De Luxe, Therapie, ergo_lyps Cardio Pro) and the Premium/Medical ASCII protocol (SW>=1.316), over serial or TCP/IP
-* by default `protocol: 'auto'` tries the Premium handshake first and falls back to Classic if the bike doesn't answer
-```
+By default `bike.protocol: 'auto'` in `config.yml` detects which one is connected — no manual
+switch needed. See [Bike protocol](#bike-protocol) for details.
+
+## Prerequisites
+
+* **For Classic bikes:** an RS232-to-USB converter, plus a Daum "programming cable" (or a
+  custom-built one, see [this guide](https://bikeboard.at/forum/topic/1564-schnittstellenkabel-rs-232-an-pc/#comment-2424750))
+* **For Premium bikes over TCP/IP** (e.g. 8i): just the bike's IP address on your local network —
+  no cable needed
+* A Bluetooth 4 LE capable adapter (built in on Raspberry Pi 3 and later — no extra adapter needed)
+* A Raspberry Pi 3 or newer, if you want to shift gears via GPIO buttons
+* A Garmin ANT+ USB stick, if you want to broadcast workout metrics via ANT+ (e.g. to a smartwatch)
+* [Node.js](https://nodejs.org/en/) — version 20 is used for development; 16+ likely also works
+
+## Installation
+
+1. Install the dependencies:
+   ```shell
+   npm ci
+   ```
+2. Follow the [bleno Linux setup steps](https://github.com/abandonware/bleno#linux) so the
+   Bluetooth adapter can be used without running everything as root.
+3. Make sure your user can access the USB serial adapter (on Arch Linux this requires the `uucp`
+   group).
+4. Pin the serial adapter to a stable device path with a udev rule (adjust the vendor/product id
+   for your adapter):
+   ```
+   SUBSYSTEM=="tty", ATTRS{idVendor}=="067b", ATTRS{idProduct}=="23a3", SYMLINK+="ttyDaumUsbSerial", MODE="0660", GROUP="uucp"
+   ```
+5. If you want to broadcast ride metrics via ANT+, add a udev rule for the ANT+ stick too (adjust
+   the vendor/product id for your stick):
+   ```
+   SUBSYSTEM=="usb", ATTR{idVendor}=="0fcf", ATTR{idProduct}=="1009", MODE="0660", GROUP="uucp"
+   ```
+
+## Configuration
+
+All configuration lives in [`config.yml`](config.yml).
+
+### Bike protocol
+
+```yaml
 bike:
-    protocol: 'auto'   // classic | premium | auto
-    transport: 'serial' // serial | tcpip (Premium only)
-    host: ''             // Premium over TCP/IP, e.g. the bike's IP address
+    protocol: 'auto'    # classic | premium | auto
+    transport: 'serial' # serial | tcpip (Premium only - Classic is serial-only)
+    host: ''             # Premium over TCP/IP: the bike's IP address, e.g. '192.168.2.211'
     port: 51955
 
 user:
-    sex: 'M'    // M | F
+    sex: 'M'    # M | F
     age: 35
-    length: 180 // cm
-    weight: 80  // kg
+    length: 180 # cm
+    weight: 80  # kg
 
-bikeType: 'race' // race | mountain | allround
+bikeType: 'race' # race | mountain | allround
 ```
-* some Premium bikes ACK `X70`/`M71`/`M72` but never answer them, even though the cockpit display
-  reports a firmware version above the documented `>=1.380`/`>=2.000` thresholds - this happens when
-  the underlying control unit's protocol engine is on an older version than the display firmware.
-  ergoFACE detects this automatically (one failed `X70` request) and falls back to composing the
-  same telemetry from `X00` (speed/slope/distance/time) + `S21` (cadence) + `S23` (power) instead;
-  gear is unavailable in that case. No configuration needed - this is fully automatic.
 
-### configure GPIOs for shifting gears
-* if you want to use 2 external buttons for shifting gears, edit the parameters in config.yml to fit yours
+`protocol: 'auto'` tries the Premium handshake first and falls back to Classic if the bike doesn't
+answer. Set it explicitly to `classic` or `premium` to skip detection.
+
+Some Premium units ACK the `X70`/`M71`/`M72` commands but never answer them, even though the
+cockpit display reports a firmware version above the documented `≥1.380`/`≥2.000` thresholds — this
+happens when the underlying control unit's protocol engine is on an older version than the display
+firmware. ergoFACE detects this automatically (one failed `X70` request) and falls back to
+composing the same telemetry from `X00` (speed/slope/distance/time) + `S21` (cadence) + `S23`
+(power) instead. Gear read/set is unavailable in that case, everything else keeps working. No
+configuration needed.
+
+### SIM mode / physics
+
+If you want to use SIM mode, tune these to match yourself and your bike:
+
+```yaml
+simulation:
+    maxGrade: 16   # steeper grades from the training app get clamped to this
+    mRider: 83     # your weight in kg
+    mBike: 9       # the bike's weight in kg
+
+gearbox:           # gear ratios used for speed calculation - defaults match the Daum 8008 TRS
+    g1: 1.75       # if your model differs, adjust these; a mismatch doesn't break anything,
+    g2: 1.85       # it just makes the speed shown on the bike's own display incorrect
+    ...            # (28 gears total - see config.yml for the full list)
 ```
+
+### GPIO gear shifters
+
+To shift gears with two external buttons wired to the Pi's GPIO pins:
+
+```yaml
 gpio:
-    geargpio: 1 // start gear for initializing
-    ratio: 1 // how many gears are shifted with one push of a button
-    minGear: 1 // lowest gear possible
-    maxGear: 14 // highest gear possible; has to match gearbox
+    enabled: true
+    geargpio: 1  # starting gear
+    ratio: 1     # gears shifted per button press
+    minGear: 1
+    maxGear: 28  # must match your gearbox config
     debounceTimeout: 10
-    shiftUpPin: 4 // GPIO pin for shift up
-    shiftDownPin: 17 // GPIO pin for shift down
+    shiftUpPin: 4
+    shiftDownPin: 17
 ```
 
-### run server
-* go to installation directory and start node server from command line
+## Running it
+
+### Manually
+
 ```shell
 sudo node server.js
 ```
 
-### optional systemd setup
-You can install the server as a service, to just plug the raspberry to a power source and ride on
+### As a service (autostart on boot)
 
-* copy ergoFACE.service (for the application) and legacy-bluetooth.service (to activate the bluetooth adapter) from lib/systemd/system to your local system (this is an example for Raspbian Bookworm)
-```shell
-sudo chmod 644 /lib/systemd/system/ergoFACE.service
-sudo chmod 644 /lib/systemd/system/legacy-bluetooth.service
-```
-* configure
-```shell
-sudo systemctl daemon-reload
-sudo systemctl enable ergoFACE.service
-sudo systemctl enable legacy-bluetooth.service
-```
-* reboot
-```shell
-sudo reboot
-```
-* check status of service
-```shell
-sudo systemctl status ergoFACE.service
-```
+This lets you just plug the Raspberry Pi into power and ride — no manual start needed.
 
-* plug the RS232 to USB converter in any USB port
-* start your Daum ergobike 8008 TRS
-* ergoFACE will lookup for the cockpit address and start receiving data
-* start an app like ZWIFT and your Daum bike will appear as "DAUM Ergobike 8008 TRS" device with two services (power & FTMS)
+1. Copy the unit files (adjust `ExecStart`/`WorkingDirectory` in `ergoFACE.service` to wherever you
+   cloned this repo, e.g. `/home/pi/daumUSB2BLE`):
+   ```shell
+   sudo cp lib/systemd/system/ergoFACE.service lib/systemd/system/legacy-bluetooth.service /etc/systemd/system/
+   sudo chmod 644 /etc/systemd/system/ergoFACE.service /etc/systemd/system/legacy-bluetooth.service
+   ```
+2. Enable and start both services:
+   ```shell
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now ergoFACE.service legacy-bluetooth.service
+   ```
+3. Check it's running:
+   ```shell
+   sudo systemctl status ergoFACE.service
+   ```
 
-## website / server
-* start your browser and enter "pi-address:3000" (try to get fixed IP address for you raspberry on your router before)
-you can follow the ergoFACE activity on this website.
-It will display the current power, rpm, speed
-the current gear and program your Daum is running and the socket messages.
-This site is used to toggle between ERG and SIM mode and toggle between switching gears or just power
-### you can use the server to:
-* see current data from Daum Ergobike
-* see power calculation (simulation), grade (slope), Cw (aerodynamic drag coefficient)
-* see current program & gear
-* stop / restart RS232 interface via server
-* select gears
-* select program
-* toggle set Power / switch gears
-* toggle socket messages - key / raw / error
+Once it's running: plug in the RS232-to-USB converter (or make sure the Premium bike is reachable
+over the network) and power on the bike. ergoFACE connects, then your Daum bike shows up in Zwift
+(or any other app that speaks BLE FTMS/CPS) as a controllable trainer.
 
-## current features 0.7.0
-### common
-* advanced webserver with dashboard and log messages based on Bootstrap v4.1.3
-* apps recognize BLE (Bluetooth low energy) GATT FTM (Fitness machine) and CPC (Cycling power and cadence) service
-* supports Daum Classic (8008 TRS and siblings, USB/RS232) and Daum Premium/Medical (e.g. 8i, USB or
-  TCP/IP) bikes; `protocol: 'auto'` detects which one is connected automatically
-### in ZWIFT
-* ERG mode is fully implemented (FTMS control point), can be switched in workouts via ZWIFT app.
-* SIM mode is fully implemented (FTMS control point) and physics simulation based on parameters send from ZWIFT and parameters input by the user - see section "launch"
-* use virtual gearbox and use Daum buttons and jog wheel to switch gears
-* use gpios to add hardware switches for more realistic ride and shifting experience, if not, use the jog wheel or +/- buttons on Daum ergobike 8008 TRS
+## Web dashboard
 
-### tested apps
-* FULL GAZ - SIM mode working; no rpm
-* ZWIFT - ERG mode working; SIM mode working; all signals working
+Open `http://<pi-address>:3000` in a browser (a fixed IP for the Pi on your router makes this
+easier to find again) to follow ergoFACE's activity live: current power, rpm, speed, gear and
+program, plus the raw socket log. From there you can also:
 
-### known limitations
-* the BLE device name is currently always advertised as "DAUM Ergobike 8008 TRS", regardless of
-  which protocol (Classic/Premium) is actually connected
-* some Premium units answer the basic commands (`V00`/`Y00`/`V70`/`S20`/`S21`/`S23`/`X00`/`U10`/...)
-  but never respond to the newer `X70`/`M71`/`M72`/`M70` commands, even though the cockpit display
-  reports a firmware version above the documented thresholds - ergoFACE falls back automatically to
-  composing telemetry from `X00`+`S21`+`S23` in that case (see [configure bike
-  protocol](#configure-bike-protocol)); gear read/set is unavailable on those units
+* toggle between **ERG** and **SIM** mode, and between shifting gears or setting power
+* select a gear or program directly
+* stop / restart the bike connection
+* watch the key / raw / error event log
 
-# outlook / features to be developed
-* start NodeJS server and raspberry in access point / hotspot mode to connect via mobile device and scan for your local Wi-Fi and enter credentials
-* scan for updates via server and select ergoFACE versions, download and reboot
+## Features
+
+**Common**
+* Web dashboard with live data and logs, built on Bootstrap
+* Exposes BLE GATT FTMS (Fitness Machine) and CPS (Cycling Power) services
+* Supports Classic and Premium/Medical bikes, with automatic protocol detection
+
+**In Zwift**
+* ERG mode (FTMS control point), switchable mid-workout from the Zwift app
+* SIM mode (FTMS control point) with physics simulation based on parameters sent by Zwift and
+  values you configure
+* Virtual gearbox — use the Daum cockpit's buttons/jog wheel, or GPIO buttons, to shift gears
+
+**Tested apps**
+* Zwift — ERG mode working, SIM mode working, all signals working
+* FulGaz — SIM mode working (no rpm)
+
+## Known limitations
+
+* The BLE device name is currently always advertised as "DAUM Ergobike 8008 TRS", regardless of
+  which protocol (Classic/Premium) is actually connected.
+* On some Premium units, gear read/set (`M71`) and bike-type (`M72`) aren't available (see
+  [Bike protocol](#bike-protocol)) — everything else (power, speed, cadence, ERG/SIM) still works.
+
+## Roadmap
+
+* Boot the Pi in access-point/hotspot mode so you can connect from a phone and enter your home
+  Wi-Fi credentials, instead of editing config files by hand
+* In-app update checker: pick an ergoFACE version, download and reboot from the web dashboard
+
+## License
+
+MIT — see [LICENSE](LICENSE).
