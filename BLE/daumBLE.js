@@ -4,10 +4,11 @@ const CyclingPowerService = require('./cycling-power-service');
 const FitnessMachineService = require('./ftms-service');
 
 class DaumBLE extends EventEmitter {
-  constructor (serverCallback) {
+  constructor (serverCallback, name) {
     super();
 
-    this.name = 'DAUM Ergobike 8008 TRS';
+    this.name = name || 'DAUM Ergobike 8008 TRS';
+    this.poweredOn = false;
     process.env['BLENO_DEVICE_NAME'] = this.name;
 
     this.csp = new CyclingPowerService();
@@ -22,6 +23,7 @@ class DaumBLE extends EventEmitter {
       self.emit('key', this.name + ' - new state: ' + state);
 
       self.emit('stateChange', state);
+      self.poweredOn = state === 'poweredOn';
 
       if (state === 'poweredOn') {
         bleno.startAdvertising(self.name, [self.csp.uuid, self.ftms.uuid]);
@@ -87,6 +89,24 @@ class DaumBLE extends EventEmitter {
   notifyFTMS (event) {
     this.csp.notify(event);
     this.ftms.notify(event);
+  }
+
+  /**
+   * Updates the advertised device name (e.g. once the actual protocol/bike is known) and
+   * restarts advertising with it if we're already up.
+   */
+  setName (name) {
+    if (!name || name === this.name) return;
+
+    this.name = name;
+    process.env['BLENO_DEVICE_NAME'] = this.name;
+    console.log(`[daumBLE.js] - device name updated to: ${this.name}`);
+    this.emit('key', `[daumBLE.js] - device name updated to: ${this.name}`);
+
+    if (this.poweredOn) {
+      bleno.stopAdvertising();
+      bleno.startAdvertising(this.name, [this.csp.uuid, this.ftms.uuid]);
+    }
   }
 }
 

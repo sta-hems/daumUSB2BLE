@@ -23,19 +23,23 @@ class DaumBike {
   open() {
     const configured = config.bike.protocol;
 
-    if (config.mock.daumUSB) {
-      // the built-in mock only simulates the Classic wire protocol
-      this.useClassic();
-      return this.emitter;
-    }
+    // deferred so callers can attach listeners (e.g. 'protocol', 'data') right after open()
+    // returns, before any of these synchronously emit their first events
+    setImmediate(() => {
+      if (config.mock.daumUSB) {
+        // the built-in mock only simulates the Classic wire protocol
+        this.useClassic();
+        return;
+      }
 
-    if (configured === 'premium') {
-      this.usePremium();
-    } else if (configured === 'classic') {
-      this.useClassic();
-    } else {
-      this.autoDetect();
-    }
+      if (configured === 'premium') {
+        this.usePremium();
+      } else if (configured === 'classic') {
+        this.useClassic();
+      } else {
+        this.autoDetect();
+      }
+    });
 
     return this.emitter;
   }
@@ -44,6 +48,7 @@ class DaumBike {
     this.protocol = 'premium';
     this.backend = new DaumPremium();
     this.forwardEvents();
+    this.emitter.emit('protocol', this.protocol);
     this.backend.emitter.once('connected', () => this.backend.start());
     this.backend.open();
   }
@@ -52,6 +57,7 @@ class DaumBike {
     this.protocol = 'classic';
     this.backend = new DaumUSB();
     this.forwardEvents();
+    this.emitter.emit('protocol', this.protocol);
     this.backend.open();
   }
 
@@ -93,6 +99,7 @@ class DaumBike {
       this.backend = probe;
       this.forwardEvents();
       this.emitter.emit('key', '[daumBike.js] - Daum Premium detected');
+      this.emitter.emit('protocol', this.protocol);
       probe.start();
     } catch (err) {
       logger.info('autoDetect - no Premium device detected (' + err.message + '), falling back to Classic');

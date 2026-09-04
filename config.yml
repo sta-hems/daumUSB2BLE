@@ -56,6 +56,9 @@ bike:
     transport: 'serial'
     host: ''
     port: 51955
+    # Optional: overrides the advertised BLE device name. If unset, it's picked automatically based
+    # on the detected protocol ('DAUM Ergobike 8008 TRS' for classic, 'DAUM Ergobike Premium' for premium).
+    name: ''
 
 # Rider profile sent to the bike (Classic 0x24 / Premium M70 PERSON_SET)
 user:

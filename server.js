@@ -53,12 +53,24 @@ server.listen(process.env.PORT || config.server.port, function () {
   logger.debug('listening on port 3000!');
 });
 
+// BLE device name: config.bike.name always wins; otherwise it depends on which protocol actually
+// got detected (classic vs premium) - see daumObs.on('protocol', ...) below.
+function getBleName(protocol) {
+  if (config.bike && config.bike.name) return config.bike.name;
+  if (protocol === 'premium') return 'DAUM Ergobike Premium';
+  return 'DAUM Ergobike 8008 TRS';
+}
+
 // instantiation of necessary modules
 const daumUSB = new DaumUSB();
 const daumSIM = new DaumSIM();
-const daumBLE = new DaumBLE(serverCallback);
+const daumBLE = new DaumBLE(serverCallback, getBleName(null));
 const daumAnt = new DaumAnt();
 const daumObs = daumUSB.open();
+
+daumObs.on('protocol', protocol => {
+  daumBLE.setName(getBleName(protocol));
+});
 
 process.on('SIGINT', () => {
   logger.debug('detected SIGINT: initiate shutdown...');

@@ -81,6 +81,7 @@ bike:
     transport: 'serial' # serial | tcpip (Premium only - Classic is serial-only)
     host: ''             # Premium over TCP/IP: the bike's IP address, e.g. '192.168.2.211'
     port: 51955
+    name: ''             # optional: overrides the advertised BLE device name (auto-picked otherwise)
 
 user:
     sex: 'M'    # M | F
@@ -196,10 +197,12 @@ program, plus the raw socket log. From there you can also:
 
 ## Known limitations
 
-* The BLE device name is currently always advertised as "DAUM Ergobike 8008 TRS", regardless of
-  which protocol (Classic/Premium) is actually connected.
 * On some Premium units, gear read/set (`M71`) and bike-type (`M72`) aren't available (see
   [Bike protocol](#bike-protocol)) — everything else (power, speed, cadence, ERG/SIM) still works.
+* The BLE device name updates once the protocol is detected (see `bike.name` in
+  [Bike protocol](#bike-protocol)), but a Bluetooth client that already cached the device under its
+  old name (e.g. from a previous version of ergoFACE) may keep showing that stale name until you
+  forget/re-pair it.
 
 ## Roadmap
 
