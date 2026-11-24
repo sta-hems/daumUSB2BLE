@@ -21,6 +21,11 @@ const ReservedCommands = {
   PERSON_SET: 7,
 };
 
+const RECONNECT_INTERVAL_MS = config.premium.reconnectInterval || 5000;
+const CONNECT_TIMEOUT_MS = 8000;
+const TCP_ACK_TIMEOUT_MS = 4000;
+const MAX_ACK_FAILURES = 2; // consecutive polls without any ACK before the link is considered dead
+
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -188,6 +193,10 @@ class DaumPremium {
     this.stopped = false;
     this.polling = false;
     this.x70Supported = undefined; // unknown until the first poll; set to false after the first ResponseTimeout
+    this.connectionId = 0; // bumped on every connect/disconnect so in-flight requests of an old link abort
+    this.wasStarted = false; // start() ran at least once -> re-run it automatically after a reconnect
+    this.startRetryTimer = null;
+    this.ackFailures = 0;
   }
 
   initRecvState() {
@@ -231,11 +240,12 @@ class DaumPremium {
   }
 
   internalOpenSerial() {
-    this.port.open((err) => {
-      if (!err) return;
-      if (this.stopped) return;
-      logger.debug('premium port is not open, retry in 10s');
-      this.openRetryTimer = setTimeout(() => this.internalOpenSerial(), config.intervals.openPort);
+    const port = this.port;
+    port.open((err) => {
+      if (!err || port !== this.port) return;
+      // opening failed - 'close' won't fire for a port that never opened, so schedule the retry here
+      logger.debug('premium port is not open, retrying');
+      this.scheduleReconnect();
     });
   }
 
@@ -244,60 +254,131 @@ class DaumPremium {
     const port = normalizePort(config.bike.port) || 51955;
     logger.info(`openTcp - connecting to ${host}:${port}`);
 
-    this.port = new net.Socket();
+    const socket = new net.Socket();
+    this.port = socket;
     this.attachPortHandlers();
-    this.internalOpenTcp(host, port);
-  }
-
-  internalOpenTcp(host, port) {
-    this.port.connect(port, host, () => this.onPortOpen());
+    // give up on connect attempts that hang (e.g. unplugged cable) so the reconnect logic can retry;
+    // a dead established link is detected via keepalive + failed polls (see pollTrainingData)
+    socket.setTimeout(CONNECT_TIMEOUT_MS, () => socket.destroy(new Error('connect timeout')));
+    socket.setKeepAlive(true, 5000);
+    socket.connect(port, host, () => {
+      socket.setTimeout(0);
+      this.onPortOpen();
+    });
   }
 
   attachPortHandlers() {
-    this.port.on('data', (data) => {
+    const port = this.port; // handlers of a stale (replaced) socket must not touch current state
+
+    port.on('data', (data) => {
+      if (port !== this.port) return;
       logger.debug('[IN]: ' + Buffer.from(data).toString('hex'));
       this.emitter.emit('raw', data);
       this.onData(data);
     });
 
-    this.port.on('close', () => logger.debug('premium port closed'));
-
-    this.port.on('error', (err) => {
-      logger.debug('premium port error: ' + err.message);
-      this.emitter.emit('error', '[daumPremium.js] - ' + err.message);
-
-      if (config.bike.transport === 'tcpip' && !this.connected && !this.stopped) {
-        this.openRetryTimer = setTimeout(
-          () => this.internalOpenTcp(config.bike.host, normalizePort(config.bike.port) || 51955),
-          config.intervals.openPort
-        );
-      }
+    port.on('close', () => {
+      if (port !== this.port) return;
+      logger.debug('premium port closed');
+      this.handleDisconnect();
     });
 
-    if (config.bike.transport === 'serial') {
-      this.port.on('open', () => this.onPortOpen());
+    port.on('error', (err) => {
+      if (port !== this.port) return;
+      logger.debug('premium port error: ' + err.message);
+      if (this.emitter.listenerCount('error') > 0) {
+        this.emitter.emit('error', '[daumPremium.js] - ' + err.message);
+      }
+      // a 'close' follows for sockets, which triggers the reconnect
+    });
+
+    if (config.bike.transport !== 'tcpip') {
+      port.on('open', () => this.onPortOpen());
     }
   }
 
   onPortOpen() {
     logger.debug('premium port open');
     this.connected = true;
+    this.connectionId++;
+    this.ackFailures = 0;
     this.setState(false, true, false);
+    // must be read before emitting: the facade's 'connected' listener calls start(), which sets wasStarted
+    const isReconnect = this.wasStarted;
     this.emitter.emit('key', '[daumPremium.js] - port open');
     this.emitter.emit('connected');
+
+    // reconnect after a drop: the facade only calls start() once, so redo the startup ourselves
+    if (isReconnect && !this.stopped) setImmediate(() => this.start());
+  }
+
+  handleDisconnect() {
+    const wasConnected = this.connected;
+    this.connected = false;
+    this.connectionId++; // aborts in-flight requests of the dead link
+    this.loadControlEnabled = false; // a power-cycled bike has load control off again
+
+    if (this.pollTimer) {
+      clearInterval(this.pollTimer);
+      this.pollTimer = null;
+    }
+
+    if (this.stopped) return;
+
+    if (wasConnected) {
+      logger.warn(`connection to the bike lost - reconnecting every ${RECONNECT_INTERVAL_MS / 1000}s`);
+      this.emitter.emit('key', '[daumPremium.js] - connection lost, reconnecting');
+    }
+    this.scheduleReconnect();
+  }
+
+  scheduleReconnect() {
+    if (this.stopped || this.openRetryTimer) return;
+    this.openRetryTimer = setTimeout(() => {
+      this.openRetryTimer = null;
+      if (this.stopped) return;
+      this.recvState = this.initRecvState();
+      if (config.bike.transport === 'tcpip') {
+        this.openTcp();
+      } else {
+        this.openSerial();
+      }
+    }, RECONNECT_INTERVAL_MS);
+  }
+
+  // drop a link that stopped answering at all (no ACK) so handleDisconnect() re-establishes it
+  forceReconnect() {
+    if (!this.port) return;
+    if (config.bike.transport === 'tcpip') {
+      this.port.destroy();
+    } else if (this.port.isOpen) {
+      this.port.close();
+    } else {
+      this.handleDisconnect();
+    }
   }
 
   /**
    * Runs the Daum Premium startup sequence (Y00 -> V00 -> [setPerson] -> setGear -> poll X70)
    */
   async start() {
+    this.wasStarted = true;
+    if (this.startRetryTimer) {
+      clearTimeout(this.startRetryTimer);
+      this.startRetryTimer = null;
+    }
+    const connId = this.connectionId;
+    // M70/M71 are answered by the same firmware generation as X70: once we know it ignores X70 (e.g. on a
+    // reconnect), don't burn 2x10s on them again
+    const skipOptional = this.x70Supported === false;
+
     try {
       const deviceType = await this.getDeviceType();
       const version = await this.getProtocolVersion();
       logger.info(`start - deviceType: ${deviceType}, version: ${version}`);
       this.emitter.emit('key', `[daumPremium.js] - deviceType: ${deviceType}, version: ${version}`);
 
-      if (config.user) {
+      if (config.user && !skipOptional) {
         try {
           await this.setPerson(config.user);
           this.emitter.emit('key', '[daumPremium.js] - setPerson done');
@@ -306,19 +387,38 @@ class DaumPremium {
         }
       }
 
-      try {
-        await this.setGear(config.premium.defaultGear);
-        this.emitter.emit('key', '[daumPremium.js] - setGear to default gear');
-      } catch (err) {
-        // some bikes/firmwares don't implement M71 - don't let that block ERG (S23) from working
-        logger.warn('setGear failed: ' + err.message);
+      if (!skipOptional) {
+        try {
+          await this.setGear(config.premium.defaultGear);
+          this.emitter.emit('key', '[daumPremium.js] - setGear to default gear');
+        } catch (err) {
+          // some bikes/firmwares don't implement M71 - don't let that block ERG (S23) from working
+          logger.warn('setGear failed: ' + err.message);
+        }
       }
 
+      if (connId !== this.connectionId) return; // link dropped meanwhile; the reconnect re-runs start()
       logger.info('start up complete');
       this.startPolling();
     } catch (err) {
       logger.error('start failed: ' + err.message);
-      this.emitter.emit('error', '[daumPremium.js] - start failed: ' + err.message);
+      if (this.emitter.listenerCount('error') > 0) {
+        this.emitter.emit('error', '[daumPremium.js] - start failed: ' + err.message);
+      }
+
+      // no ACK at all: the link is dead, rebuild it (the reconnect re-runs start() on its own)
+      if (err.message.startsWith('ACKTimeout') && connId === this.connectionId) {
+        this.forceReconnect();
+        return;
+      }
+
+      // link still up but the bike didn't answer properly (e.g. still booting): try again
+      if (!this.stopped && this.connected && connId === this.connectionId && !this.startRetryTimer) {
+        this.startRetryTimer = setTimeout(() => {
+          this.startRetryTimer = null;
+          if (!this.stopped && this.connected) this.start();
+        }, RECONNECT_INTERVAL_MS);
+      }
     }
   }
 
@@ -330,7 +430,7 @@ class DaumPremium {
 
   async pollTrainingData() {
     // guard against overlapping polls piling up if a single X70 request is slow to respond / times out
-    if (this.polling) return;
+    if (this.polling || !this.connected) return;
     this.polling = true;
 
     try {
@@ -342,12 +442,16 @@ class DaumPremium {
           data = await this.getTrainingData();
           this.x70Supported = true;
         } catch (err) {
+          // only "ACKed but never answered" means the bike lacks X70; anything else (dead link, ...) is a
+          // connection problem and must not permanently switch us to the fallback
+          if (err.message !== 'ResponseTimeout') throw err;
           logger.warn('X70 not answered - falling back to X00+S21+S23 for this and future polls: ' + err.message);
           this.x70Supported = false;
           data = await this.getTrainingDataFallback();
         }
       }
 
+      this.ackFailures = 0;
       this.emitter.emit('data', {
         speed: Number(data.speed.toFixed(1)),
         rpm: Math.round(data.pedalRpm),
@@ -367,8 +471,20 @@ class DaumPremium {
         this.setPower(simpower.toFixed(0)).catch((err) => logger.warn('SIM setPower failed: ' + err.message));
       }
     } catch (err) {
-      logger.warn('pollTrainingData failed: ' + err.message);
-      this.emitter.emit('error', '[daumPremium.js] - ' + err.message);
+      if (err.message !== 'connection lost') {
+        logger.warn('pollTrainingData failed: ' + err.message);
+        if (this.emitter.listenerCount('error') > 0) {
+          this.emitter.emit('error', '[daumPremium.js] - ' + err.message);
+        }
+      }
+
+      // no ACK at all = the link is dead (bike powered off / cable pulled without the socket noticing);
+      // a mere ResponseTimeout just means the bike ignores that command, which is not a link problem
+      if (err.message.startsWith('ACKTimeout') && ++this.ackFailures >= MAX_ACK_FAILURES) {
+        logger.warn('bike stopped acknowledging requests - re-establishing the connection');
+        this.ackFailures = 0;
+        this.forceReconnect();
+      }
     } finally {
       this.polling = false;
     }
@@ -376,10 +492,17 @@ class DaumPremium {
 
   stop() {
     this.stopped = true;
+    this.wasStarted = false;
+    this.connectionId++;
 
     if (this.pollTimer) {
       clearInterval(this.pollTimer);
       this.pollTimer = null;
+    }
+
+    if (this.startRetryTimer) {
+      clearTimeout(this.startRetryTimer);
+      this.startRetryTimer = null;
     }
 
     if (this.openRetryTimer) {
@@ -487,9 +610,10 @@ class DaumPremium {
     });
   }
 
-  async waitForACK(timeout) {
+  async waitForACK(timeout, connId) {
     const start = Date.now();
     while (Date.now() - start < timeout) {
+      if (connId !== this.connectionId) throw new Error('connection lost');
       const response = this.recvState.queue.shift();
       if (!response) {
         await sleep(5);
@@ -502,9 +626,10 @@ class DaumPremium {
     throw new Error('ACKTimeout');
   }
 
-  async waitForResponse(timeout) {
+  async waitForResponse(timeout, connId) {
     const start = Date.now();
     while (Date.now() - start < timeout) {
+      if (connId !== this.connectionId) throw new Error('connection lost');
       const response = this.recvState.queue.shift();
       if (!response) {
         await sleep(5);
@@ -537,23 +662,31 @@ class DaumPremium {
   async doSend(command, payload, opts) {
     const message = buildMessage(command, payload);
     const logString = opts.logString || command;
-    const ackTimeout = opts.ackTimeout || config.premium.ackTimeout;
+    const isTcp = config.bike.transport === 'tcpip';
+    // the 11s ACK timeout of the spec targets RS232; over TCP the bike answers within ~100ms
+    const ackTimeout = opts.ackTimeout || (isTcp ? TCP_ACK_TIMEOUT_MS : config.premium.ackTimeout);
     const ackRetries = opts.ackRetries !== undefined ? opts.ackRetries : config.premium.ackRetries;
     const responseTimeout = opts.responseTimeout || config.premium.responseTimeout;
 
-    if (!this.port) throw new Error('port not open');
+    if (!this.port || !this.connected) throw new Error('not connected');
+    const connId = this.connectionId;
 
     let ok = false;
     let retryCnt = 0;
 
     while (!ok && retryCnt < ackRetries) {
+      if (connId !== this.connectionId) throw new Error('connection lost');
       if (retryCnt > 0) logger.debug(`resending ${logString}`);
       this.setState(true, false, false);
       await this.portWrite(Buffer.from(message));
 
       try {
-        ok = await this.waitForACK(ackTimeout);
+        ok = await this.waitForACK(ackTimeout, connId);
       } catch (err) {
+        if (err.message === 'connection lost') throw err;
+        // TCP delivers reliably: a missing ACK means the link is dead, not a corrupted frame, so resending
+        // N times only delays the reconnect (a NAK, i.e. a checksum complaint, is still retried below)
+        if (isTcp) throw new Error(`ACKTimeout: ${logString}`);
         ok = false;
       }
 
@@ -567,7 +700,7 @@ class DaumPremium {
 
     let retry = 0;
     while (retry <= config.premium.checksumRetries) {
-      const response = await this.waitForResponse(responseTimeout);
+      const response = await this.waitForResponse(responseTimeout, connId);
 
       if (response.type === 'Response') {
         await this.sendAck();

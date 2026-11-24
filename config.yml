@@ -86,6 +86,7 @@ premium:
     defaultGear: 10
     detectTimeout: 2000     # short ACK timeout used only for the initial auto-detect probe (V00)
     detectRetries: 1
+    reconnectInterval: 5000   # ms between reconnect attempts after the connection to the bike dropped
 
 gears:
     circumference: 210

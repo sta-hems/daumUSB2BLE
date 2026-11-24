@@ -17,6 +17,7 @@ Bluetooth LE) sitting between your bike and your training app.
 * [Installation](#installation)
 * [Configuration](#configuration)
   * [Bike protocol](#bike-protocol)
+  * [Premium bike on a direct LAN cable](#premium-bike-on-a-direct-lan-cable)
   * [SIM mode / physics](#sim-mode--physics)
   * [GPIO gear shifters](#gpio-gear-shifters)
 * [Running it](#running-it)
@@ -103,6 +104,35 @@ composing the same telemetry from `X00` (speed/slope/distance/time) + `S21` (cad
 (power) instead. Gear read/set is unavailable in that case, everything else keeps working. No
 configuration needed.
 
+### Premium bike on a direct LAN cable
+
+You don't need the bike in your home network: plug it straight into the Pi's Ethernet port and keep
+the Pi's Wi-Fi for internet and SSH. The Pi then acts as the bike's DHCP server on `eth0` (this uses
+NetworkManager, the default on current Raspberry Pi OS; `bike-lan` is just a name):
+
+```shell
+sudo nmcli con add type ethernet ifname eth0 con-name bike-lan ipv4.method shared ipv4.addresses 10.42.0.1/24 ipv6.method disabled connection.autoconnect-priority 100
+sudo nmcli con mod netplan-eth0 connection.autoconnect no   # only if a default DHCP-client profile for eth0 exists
+sudo nmcli con up bike-lan
+```
+
+Power on the bike and look up the address it was given:
+
+```shell
+sudo cat /var/lib/NetworkManager/dnsmasq-eth0.leases
+```
+
+Pin that address to the bike's MAC (second column of the lease), so it survives reboots, and put it
+into `config.yml` as `bike.host`:
+
+```shell
+echo "dhcp-host=<bike-mac>,<bike-ip>" | sudo tee /etc/NetworkManager/dnsmasq-shared.d/bike.conf
+sudo nmcli con down bike-lan; sudo nmcli con up bike-lan
+```
+
+If the connection to the bike drops (cable pulled, bike switched off), ergoFACE notices within a few
+seconds and reconnects on its own — the interval is `premium.reconnectInterval` in `config.yml`.
+
 ### SIM mode / physics
 
 If you want to use SIM mode, tune these to match yourself and your bike:
@@ -184,6 +214,7 @@ program, plus the raw socket log. From there you can also:
 * Web dashboard with live data and logs, built on Bootstrap
 * Exposes BLE GATT FTMS (Fitness Machine) and CPS (Cycling Power) services
 * Supports Classic and Premium/Medical bikes, with automatic protocol detection
+* Premium bikes reconnect automatically after a dropped cable or a power-cycled bike
 
 **In Zwift**
 * ERG mode (FTMS control point), switchable mid-workout from the Zwift app
