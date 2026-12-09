@@ -101,8 +101,11 @@ cockpit display reports a firmware version above the documented `≥1.380`/`≥2
 happens when the underlying control unit's protocol engine is on an older version than the display
 firmware. ergoFACE detects this automatically (one failed `X70` request) and falls back to
 composing the same telemetry from `X00` (speed/slope/distance/time) + `S21` (cadence) + `S23`
-(power) instead. Gear read/set is unavailable in that case, everything else keeps working. No
-configuration needed.
+(power) instead. The bike can't read or set gears in that case, so ergoFACE keeps a **virtual gear**
+(1–28, starting at `premium.defaultGear`) itself: the cockpit/dashboard/GPIO shifters change it, it is
+reported as `gear`, and speed is calculated from cadence × gear ratio (`gearbox`, `gears.circumference`
+in `config.yml`, same as for Classic bikes). So in SIM mode a higher gear at the same cadence means more
+speed and therefore more watts. No configuration needed.
 
 ### Premium bike on a direct LAN cable
 
@@ -229,7 +232,8 @@ program, plus the raw socket log. From there you can also:
 ## Known limitations
 
 * On some Premium units, gear read/set (`M71`) and bike-type (`M72`) aren't available (see
-  [Bike protocol](#bike-protocol)) — everything else (power, speed, cadence, ERG/SIM) still works.
+  [Bike protocol](#bike-protocol)) — ergoFACE then uses a virtual gear, everything else (power, speed,
+  cadence, ERG/SIM) works as usual. The bike's own display doesn't show that gear.
 * The BLE device name updates once the protocol is detected (see `bike.name` in
   [Bike protocol](#bike-protocol)), but a Bluetooth client that already cached the device under its
   old name (e.g. from a previous version of ergoFACE) may keep showing that stale name until you

@@ -100,6 +100,20 @@ function esc2bin(arr) {
   return Uint8Array.from(res);
 }
 
+// Virtual gearbox for bikes that don't report/accept gears (no X70/M71): same maths as daumUSB.js -
+// speed [km/h] = rpm * gear ratio * wheel circumference [cm] * speedConversion
+function clampGear(gear) {
+  const g = Math.round(Number(gear));
+  if (!Number.isFinite(g)) return config.premium.defaultGear;
+  return Math.min(config.daumRanges.max_gear, Math.max(config.daumRanges.min_gear, g));
+}
+
+function virtualSpeed(rpm, gear) {
+  const ratio = config.gearbox['g' + clampGear(gear)];
+  if (!ratio || !(rpm > 0)) return 0;
+  return rpm * ratio * config.gears.circumference * config.gears.speedConversion;
+}
+
 // X70 training data: time GS hr GS speed[m/s] GS slope% GS dist[m] GS rpm GS power GS physkJ GS realkJ GS torque GS gear+1 GS onOff GS rpmStatus
 function parseTrainingData(payload) {
   const vals = payload.split(GS_CHAR);
@@ -193,6 +207,7 @@ class DaumPremium {
     this.stopped = false;
     this.polling = false;
     this.x70Supported = undefined; // unknown until the first poll; set to false after the first ResponseTimeout
+    this.m71Supported = undefined; // same for gear set/get (M71)
     this.connectionId = 0; // bumped on every connect/disconnect so in-flight requests of an old link abort
     this.wasStarted = false; // start() ran at least once -> re-run it automatically after a reconnect
     this.startRetryTimer = null;
@@ -452,6 +467,10 @@ class DaumPremium {
       }
 
       this.ackFailures = 0;
+      // keep the globals server.js (shiftGear, SIM via BLE) relies on up to date, like daumUSB.js does
+      global.globalspeed_daum = data.speed;
+      global.globalpower_daum = data.power;
+      if (Number.isFinite(data.gear)) global.globalgear_daum = data.gear;
       this.emitter.emit('data', {
         speed: Number(data.speed.toFixed(1)),
         rpm: Math.round(data.pedalRpm),
@@ -769,10 +788,30 @@ class DaumPremium {
     return Number.parseInt(str, 10);
   }
 
+  // true when the bike can't tell/accept gears (X70/M71 unanswered): ergoFACE then keeps the gear itself
+  useVirtualGear() {
+    return this.x70Supported === false || this.m71Supported === false;
+  }
+
   async setGear(gear) {
-    const gearVal = Math.min(28, Math.max(1, Math.round(gear)));
-    const str = await this.send('M71', String(gearVal), { logString: 'setGear' });
-    return Number.parseInt(str, 10);
+    const gearVal = clampGear(gear);
+
+    if (!this.useVirtualGear()) {
+      try {
+        const str = await this.send('M71', String(gearVal), { logString: 'setGear' });
+        this.m71Supported = true;
+        const real = Number.parseInt(str, 10);
+        if (Number.isFinite(real)) global.globalgear_daum = real;
+        return real;
+      } catch (err) {
+        if (err.message !== 'ResponseTimeout') throw err;
+        logger.warn('M71 not answered - using a virtual gear from now on: ' + err.message);
+        this.m71Supported = false;
+      }
+    }
+
+    global.globalgear_daum = gearVal;
+    return gearVal;
   }
 
   async getGear() {
@@ -822,13 +861,17 @@ class DaumPremium {
     const pedalRpm = await this.getCadence();
     const power = await this.getPower();
     const isPedalling = pedalRpm > 0;
+    // no gear from the bike: use the virtual one, and derive the speed from cadence and gear (as Classic does)
+    // instead of X00's speed, which doesn't reflect the gear ergoFACE shows
+    const gear = clampGear(global.globalgear_daum);
 
     return {
       ...control,
       pedalRpm,
       power: isPedalling ? power : 0,
-      speed: isPedalling ? control.speed : 0,
-      gear: undefined,
+      speed: isPedalling ? virtualSpeed(pedalRpm, gear) : 0,
+      bikeSpeed: control.speed,
+      gear,
       isPedalling,
     };
   }
@@ -883,4 +926,4 @@ class DaumPremium {
 }
 
 module.exports = DaumPremium;
-module.exports.utils = { buildMessage, checkSum, bin2esc, esc2bin, parseTrainingData, parseControlData, getPersonData, normalizePort };
+module.exports.utils = { clampGear, virtualSpeed, buildMessage, checkSum, bin2esc, esc2bin, parseTrainingData, parseControlData, getPersonData, normalizePort };

@@ -4,7 +4,7 @@
 // Run with:  node test/daumPremium_test_protocol.js
 
 const assert = require('assert');
-const { buildMessage, checkSum, bin2esc, esc2bin, parseTrainingData, parseControlData, getPersonData } = require('../USB/daumPremium').utils;
+const { clampGear, virtualSpeed, buildMessage, checkSum, bin2esc, esc2bin, parseTrainingData, parseControlData, getPersonData } = require('../USB/daumPremium').utils;
 
 let passed = 0;
 function test(name, fn) {
@@ -130,6 +130,28 @@ test('encodes the disabled-limit slope (-100) in every one of the 4 limit blocks
     const offset = i * 28 + 4; // speed(4) then slope(4)
     assert.strictEqual(buf.readFloatLE(offset), -100);
   }
+});
+
+console.log('virtual gearbox');
+
+test('virtualSpeed matches the Classic formula (60 rpm in gear 1 = 13.2 km/h)', () => {
+  assert.ok(Math.abs(virtualSpeed(60, 1) - 13.23) < 0.01);
+});
+
+test('a higher gear gives more speed at the same cadence', () => {
+  assert.ok(virtualSpeed(80, 11) > virtualSpeed(80, 10));
+  assert.ok(virtualSpeed(80, 28) > virtualSpeed(80, 1));
+});
+
+test('no cadence means no speed', () => {
+  assert.strictEqual(virtualSpeed(0, 10), 0);
+});
+
+test('clampGear keeps the gear within 1..28 and falls back to the default for junk', () => {
+  assert.strictEqual(clampGear(0), 1);
+  assert.strictEqual(clampGear(99), 28);
+  assert.strictEqual(clampGear('12'), 12);
+  assert.strictEqual(clampGear(undefined), 10);
 });
 
 console.log(`\n${passed} test(s) passed${process.exitCode ? ', SOME FAILED' : ''}`);
