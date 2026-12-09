@@ -103,7 +103,7 @@ firmware. ergoFACE detects this automatically (one failed `X70` request) and fal
 composing the same telemetry from `X00` (speed/slope/distance/time) + `S21` (cadence) + `S23`
 (power) instead. The bike can't read or set gears in that case, so ergoFACE keeps a **virtual gear**
 itself. It emulates a 1x12 gravel bike (`virtualGearbox` in `config.yml`: 40-tooth chainring, 10–51
-cassette, start in gear 7) with **12 gears**; the cockpit/dashboard/GPIO shifters change it, it is
+cassette, start in gear 4) with **12 gears**; the cockpit/dashboard/GPIO shifters change it, it is
 reported as `gear` right away, and speed is calculated from cadence × gear ratio × wheel circumference.
 So in SIM mode a higher gear at the same cadence means more speed and therefore more watts. Change
 `chainring` / `cogs` to match your own bike. Classic bikes keep their real 28 gears. No further

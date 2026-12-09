@@ -96,7 +96,7 @@ gears:
 virtualGearbox:
     chainring: 40
     cogs: [51, 45, 39, 33, 28, 24, 21, 18, 16, 14, 12, 10]   # Shimano 10-51, 12 speed
-    defaultGear: 7                                            # 40/21 - start gear for flat roads
+    defaultGear: 4                                            # 40/33 - start gear
 
 gearbox:
     g1: 1.75

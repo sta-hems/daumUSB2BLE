@@ -156,11 +156,11 @@ test('no cadence means no speed', () => {
   assert.strictEqual(virtualSpeed(0, 7), 0);
 });
 
-test('the virtual gear is limited to 1..12, junk falls back to the start gear 7', () => {
+test('the virtual gear is limited to 1..12, junk falls back to the start gear 4', () => {
   assert.strictEqual(clampVirtualGear(0), 1);
   assert.strictEqual(clampVirtualGear(28), 12);
   assert.strictEqual(clampVirtualGear('9'), 9);
-  assert.strictEqual(clampVirtualGear(undefined), 7);
+  assert.strictEqual(clampVirtualGear(undefined), 4);
 });
 
 test('the real gearbox keeps 1..28', () => {

@@ -106,7 +106,7 @@ function esc2bin(arr) {
 const DEFAULT_VIRTUAL_GEARBOX = {
   chainring: 40,
   cogs: [51, 45, 39, 33, 28, 24, 21, 18, 16, 14, 12, 10], // Shimano 10-51
-  defaultGear: 7,
+  defaultGear: 4,
 };
 
 function virtualGearbox() {
