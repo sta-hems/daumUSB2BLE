@@ -79,7 +79,7 @@ premium:
     nakRetryDelay: 100
     responseTimeout: 10000
     checksumRetries: 5
-    pollInterval: 1000
+    pollInterval: 500       # X00+S21+S23 take ~340 ms on the bike's link; a poll still running skips the next tick
     startRetries: 5
     startRetryTimeout: 1500
     defaultGear: 10

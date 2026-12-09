@@ -105,7 +105,8 @@ composing the same telemetry from `X00` (speed/slope/distance/time) + `S21` (cad
 itself. It emulates a 1x12 gravel bike (`virtualGearbox` in `config.yml`: 40-tooth chainring, 10–51
 cassette, start in gear 4) with **12 gears**; the cockpit/dashboard/GPIO shifters change it, it is
 reported as `gear` right away, and speed is calculated from cadence × gear ratio × wheel circumference.
-So in SIM mode a higher gear at the same cadence means more speed and therefore more watts. Change
+So in SIM mode a higher gear at the same cadence means more speed and therefore more watts, and
+the new power is sent to the bike right after shifting (not with the next poll). Change
 `chainring` / `cogs` to match your own bike. Classic bikes keep their real 28 gears. No further
 configuration needed.
 

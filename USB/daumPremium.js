@@ -232,6 +232,7 @@ class DaumPremium {
     this.polling = false;
     this.x70Supported = undefined; // unknown until the first poll; set to false after the first ResponseTimeout
     this.m71Supported = undefined; // same for gear set/get (M71)
+    this.lastRpm = undefined; // last measured cadence, to recompute the SIM power right after shifting
     this.connectionId = 0; // bumped on every connect/disconnect so in-flight requests of an old link abort
     this.wasStarted = false; // start() ran at least once -> re-run it automatically after a reconnect
     this.startRetryTimer = null;
@@ -507,14 +508,19 @@ class DaumPremium {
         power: data.power,
       });
 
+      this.lastRpm = data.pedalRpm;
+
       // run power simulation in SIM mode, same as daumUSB.js
       if (global.globalmode === 'SIM') {
+        // the gear may have been shifted while this poll was running: use the current virtual gear, or the
+        // stale power computed from the old gear would overwrite the one sent right after the shift
+        const simSpeed = this.useVirtualGear() ? virtualSpeed(data.pedalRpm, global.globalgear_daum) : data.speed;
         const simpower = daumSIM.physics(
           global.globalwindspeed_ble,
           global.globalgrade_ble,
           global.globalcrr_ble,
           global.globalcw_ble,
-          data.speed
+          simSpeed
         );
         this.setPower(simpower.toFixed(0)).catch((err) => logger.warn('SIM setPower failed: ' + err.message));
       }
@@ -853,7 +859,28 @@ class DaumPremium {
 
     const virtualGear = clampVirtualGear(gear);
     global.globalgear_daum = virtualGear;
+    this.applyGearToSimPower(virtualGear);
     return virtualGear;
+  }
+
+  // SIM mode: the new gear changes the speed, so the power changes too - send it right away (S23 goes to the
+  // serial queue as the next command, behind only the one currently running) instead of with the next poll,
+  // so shifting feels immediate. The jump is intended, no ramp.
+  applyGearToSimPower(gear) {
+    if (global.globalmode !== 'SIM' || !this.connected || this.lastRpm === undefined) return;
+
+    const speed = virtualSpeed(this.lastRpm, gear);
+    global.globalspeed_daum = speed;
+    const simpower = daumSIM.physics(
+      global.globalwindspeed_ble,
+      global.globalgrade_ble,
+      global.globalcrr_ble,
+      global.globalcw_ble,
+      speed
+    );
+    const watts = simpower.toFixed(0);
+    this.emitter.emit('key', `[daumPremium.js] - gear ${gear}: SIM power ${watts} W (${speed.toFixed(1)} km/h at ${Math.round(this.lastRpm)} rpm)`);
+    this.setPower(watts).catch((err) => logger.warn('SIM setPower after shifting failed: ' + err.message));
   }
 
   async getGear() {
