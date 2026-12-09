@@ -43,11 +43,17 @@ class FitnessMachineService extends Bleno.PrimaryService {
     });
 
     this.indoorBikeData = indoorBikeData;
+    this.controlPoint = controlPoint;
   }
 
   /*
    * Transfer event from daum USB to the given characteristics
    */
+  // the BLE client disconnected: give up its control of the bike
+  releaseControl () {
+    this.controlPoint.release();
+  }
+
   notify (event) {
     this.indoorBikeData.notify(event);
   }

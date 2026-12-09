@@ -62,6 +62,13 @@ class FitnessControlPoint extends Bleno.Characteristic {
     this._updateValueCallback = null;
   }
 
+  // the client is gone: let the next one take control (else a reconnect, or a reload of a web app, is refused
+  // with 'control not permitted' until ergoFACE restarts)
+  release() {
+    if (this.underControl) logger.debug('control released, client disconnected');
+    this.underControl = false;
+  }
+
   onSubscribe(maxValueSize, updateValueCallback) {
     logger.debug('client subscribed');
     this._updateValueCallback = updateValueCallback;

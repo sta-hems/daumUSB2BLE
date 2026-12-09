@@ -75,6 +75,7 @@ class DaumBLE extends EventEmitter {
 
     bleno.on('disconnect', (clientAddress) => {
       console.log(`[daumBLE.js] - ${this.name} - disconnect - Client: ${clientAddress}`);
+      self.ftms.releaseControl();
       self.emit('disconnect', clientAddress);
       self.emit('key', `[daumBLE.js] - ${this.name} - disconnect - Client: ${clientAddress}`);
     });
