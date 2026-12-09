@@ -102,10 +102,12 @@ happens when the underlying control unit's protocol engine is on an older versio
 firmware. ergoFACE detects this automatically (one failed `X70` request) and falls back to
 composing the same telemetry from `X00` (speed/slope/distance/time) + `S21` (cadence) + `S23`
 (power) instead. The bike can't read or set gears in that case, so ergoFACE keeps a **virtual gear**
-(1–28, starting at `premium.defaultGear`) itself: the cockpit/dashboard/GPIO shifters change it, it is
-reported as `gear`, and speed is calculated from cadence × gear ratio (`gearbox`, `gears.circumference`
-in `config.yml`, same as for Classic bikes). So in SIM mode a higher gear at the same cadence means more
-speed and therefore more watts. No configuration needed.
+itself. It emulates a 1x12 gravel bike (`virtualGearbox` in `config.yml`: 40-tooth chainring, 10–51
+cassette, start in gear 7) with **12 gears**; the cockpit/dashboard/GPIO shifters change it, it is
+reported as `gear` right away, and speed is calculated from cadence × gear ratio × wheel circumference.
+So in SIM mode a higher gear at the same cadence means more speed and therefore more watts. Change
+`chainring` / `cogs` to match your own bike. Classic bikes keep their real 28 gears. No further
+configuration needed.
 
 ### Premium bike on a direct LAN cable
 
@@ -151,6 +153,9 @@ gearbox:           # gear ratios used for speed calculation - defaults match the
     g2: 1.85       # it just makes the speed shown on the bike's own display incorrect
     ...            # (28 gears total - see config.yml for the full list)
 ```
+
+The air resistance uses the wind resistance coefficient the training app sends (FTMS, in kg/m, i.e.
+already ½·air density·CdA): drag force = coefficient × (speed + wind)².
 
 ### GPIO gear shifters
 

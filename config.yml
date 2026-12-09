@@ -45,7 +45,6 @@ simulation:
     maxGrade: 16   # Max grade, if the training app specifies a higher grade, we limit the calculation to this value
     mRider: 83     # Mass of the rider
     mBike: 9       # Mass of the bike
-    p: 1.2041      # Air density in kg/m^3 (unified with incyclist/devices reference)
     e: 0.97        # Drive train efficiency
 
 # Which Daum protocol/transport to use.
@@ -91,6 +90,13 @@ premium:
 gears:
     circumference: 210
     speedConversion: 0.0006
+
+# Virtual gearbox for Premium bikes that can't read/set gears (no X70/M71): emulates a 1x12 gravel bike.
+# ratio = chainring / cog; gear 1 = first cog (easiest). The real 'gearbox' below (Classic) is unaffected.
+virtualGearbox:
+    chainring: 40
+    cogs: [51, 45, 39, 33, 28, 24, 21, 18, 16, 14, 12, 10]   # Shimano 10-51, 12 speed
+    defaultGear: 7                                            # 40/21 - start gear for flat roads
 
 gearbox:
     g1: 1.75

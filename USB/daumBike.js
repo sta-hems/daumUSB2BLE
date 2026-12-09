@@ -137,6 +137,19 @@ class DaumBike {
     this.safeCall('setWattProfile', profile);
   }
 
+  // selectable gears {min, max}: the real 1..28, or the virtual gearbox of a Premium bike without gear support
+  gearRange() {
+    const range = { min: config.daumRanges.min_gear, max: config.daumRanges.max_gear };
+    if (!this.backend || typeof this.backend.gearRange !== 'function') return range;
+
+    try {
+      return this.backend.gearRange();
+    } catch (err) {
+      logger.warn('gearRange failed: ' + err.message);
+      return range;
+    }
+  }
+
   safeCall(method, arg) {
     if (!this.backend || typeof this.backend[method] !== 'function') return;
 

@@ -43,15 +43,15 @@ class daumSIM {
     // multiply with 1 to parse sting to float
     // the values sent from ZWIFT / FULLGAZ are crazy
     const w = windspeedz * 1;
-    // coefficient of drag
-    const cd = cwz;
+    // wind resistance coefficient as sent by the training app (FTMS "wind resistance coefficient", kg/m):
+    // it already is 0.5 * air density * CdA, so it must not be multiplied with 0.5 or the air density again
+    const cw = cwz;
 
     // DAUM values
     const v = speedd * 0.2778;     // speed in m/s
 
     //  Constants
     const g = 9.8067;        // acceleration in m/s^2 due to gravity
-    const p = config.simulation.p;    // air density in kg/m^3
     const e = config.simulation.e;    // drive train efficiency
     // const vw = Math.abs(v + w);    // have to do this to avoid NaN in Math.pow()
 
@@ -62,7 +62,7 @@ class daumSIM {
     const forcerollingresistance = g * Math.cos(Math.atan(grade / 100)) * mass * crr;
     logger.debug('forcerollingresistance: ' + forcerollingresistance);
 
-    const forceaerodynamic = 0.5 * cd * p * Math.pow(v + w, 2);
+    const forceaerodynamic = cw * Math.pow(v + w, 2);
     logger.debug('forceaerodynamic: ' + forceaerodynamic);
 
     const simpower = (forceofgravity + forcerollingresistance + forceaerodynamic) * v / e;

@@ -112,27 +112,31 @@ io.on('connection', socket => {
   socket.on('shiftGear', function (data) {
     // via webserver - set gears - !!!this is in conflict with gpio gear changing, because no read of gears when using gpios
     // NOTE: by changing the gear here, the cockpit switches to gear mode (jog wheel switches only gears from that time)
-    let gear = global.globalgear_daum;
+    const range = daumUSB.gearRange();
+    let gear = Math.min(range.max, Math.max(range.min, Number(global.globalgear_daum) || range.min));
     logger.info(`shift gear (current gear: ${gear}`);
 
     switch (data) {
       case 'minus_minus':
-        gear = gear - config.daumRanges.max_shift >= config.daumRanges.min_gear ? gear - config.daumRanges.max_shift : config.daumRanges.min_gear;
+        gear = gear - config.daumRanges.max_shift >= range.min ? gear - config.daumRanges.max_shift : range.min;
         break;
       case 'minus':
-        gear = gear - 1 >= config.daumRanges.min_gear ? gear - 1 : config.daumRanges.min_gear;
+        gear = gear - 1 >= range.min ? gear - 1 : range.min;
         break;
       case 'plus_plus':
-        gear = gear + config.daumRanges.max_shift <= config.daumRanges.max_gear ? gear + config.daumRanges.max_shift : config.daumRanges.max_gear;
+        gear = gear + config.daumRanges.max_shift <= range.max ? gear + config.daumRanges.max_shift : range.max;
         break;
       case 'plus':
-        gear = gear + 1 <= config.daumRanges.max_gear ? gear + 1 : config.daumRanges.max_gear;
+        gear = gear + 1 <= range.max ? gear + 1 : range.max;
         break;
       default:
         logger.warn('set Gear can not be processed (setting last known gear)');
     }
 
     daumUSB.setGear(gear);
+    // tell the clients right away: the next data packet from the bike may take a while, or never come at all
+    // (link down) - the gear would look unchanged although it was shifted
+    io.emit('gear', gear);
     io.emit('raw', '[server.js] - set Gear: ' + gear);
   });
 
@@ -169,6 +173,11 @@ io.on('connection', socket => {
     logger.info('set Gear');
     const gear = data;
     daumUSB.setGear(gear);
+    const requested = Number(gear);
+    if (Number.isFinite(requested)) {
+      const range = daumUSB.gearRange();
+      io.emit('gear', Math.min(range.max, Math.max(range.min, Math.round(requested))));
+    }
     io.emit('raw', '[server.js] - set Gear: ' + gear);
   });
 

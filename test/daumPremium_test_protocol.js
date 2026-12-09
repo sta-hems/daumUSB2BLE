@@ -4,7 +4,7 @@
 // Run with:  node test/daumPremium_test_protocol.js
 
 const assert = require('assert');
-const { clampGear, virtualSpeed, buildMessage, checkSum, bin2esc, esc2bin, parseTrainingData, parseControlData, getPersonData } = require('../USB/daumPremium').utils;
+const { clampGear, clampVirtualGear, virtualGearCount, virtualRatio, virtualSpeed, buildMessage, checkSum, bin2esc, esc2bin, parseTrainingData, parseControlData, getPersonData } = require('../USB/daumPremium').utils;
 
 let passed = 0;
 function test(name, fn) {
@@ -132,26 +132,65 @@ test('encodes the disabled-limit slope (-100) in every one of the 4 limit blocks
   }
 });
 
-console.log('virtual gearbox');
+console.log('virtual gearbox (1x12 gravel bike: 40 teeth chainring, 10-51 cassette)');
 
-test('virtualSpeed matches the Classic formula (60 rpm in gear 1 = 13.2 km/h)', () => {
-  assert.ok(Math.abs(virtualSpeed(60, 1) - 13.23) < 0.01);
+test('has 12 gears, ratio = chainring / cog', () => {
+  assert.strictEqual(virtualGearCount(), 12);
+  assert.ok(Math.abs(virtualRatio(1) - 40 / 51) < 1e-9);
+  assert.ok(Math.abs(virtualRatio(7) - 40 / 21) < 1e-9);
+  assert.ok(Math.abs(virtualRatio(12) - 4) < 1e-9);
+});
+
+test('speed per gear and cadence matches the agreed table (75 / 90 rpm)', () => {
+  const near = (a, b) => Math.abs(a - b) < 0.06;
+  assert.ok(near(virtualSpeed(75, 1), 7.4) && near(virtualSpeed(90, 1), 8.9));
+  assert.ok(near(virtualSpeed(75, 7), 18.0) && near(virtualSpeed(90, 7), 21.6));
+  assert.ok(near(virtualSpeed(75, 12), 37.8) && near(virtualSpeed(90, 12), 45.4));
 });
 
 test('a higher gear gives more speed at the same cadence', () => {
-  assert.ok(virtualSpeed(80, 11) > virtualSpeed(80, 10));
-  assert.ok(virtualSpeed(80, 28) > virtualSpeed(80, 1));
+  for (let g = 1; g < 12; g++) assert.ok(virtualSpeed(80, g + 1) > virtualSpeed(80, g));
 });
 
 test('no cadence means no speed', () => {
-  assert.strictEqual(virtualSpeed(0, 10), 0);
+  assert.strictEqual(virtualSpeed(0, 7), 0);
 });
 
-test('clampGear keeps the gear within 1..28 and falls back to the default for junk', () => {
+test('the virtual gear is limited to 1..12, junk falls back to the start gear 7', () => {
+  assert.strictEqual(clampVirtualGear(0), 1);
+  assert.strictEqual(clampVirtualGear(28), 12);
+  assert.strictEqual(clampVirtualGear('9'), 9);
+  assert.strictEqual(clampVirtualGear(undefined), 7);
+});
+
+test('the real gearbox keeps 1..28', () => {
   assert.strictEqual(clampGear(0), 1);
   assert.strictEqual(clampGear(99), 28);
   assert.strictEqual(clampGear('12'), 12);
-  assert.strictEqual(clampGear(undefined), 10);
+});
+
+console.log('SIM physics (FTMS wind resistance coefficient is already 0.5 * rho * CdA)');
+
+const DaumSIM = require('../daumSIM');
+const sim = new DaumSIM();
+
+test('gear 1, 8 % grade, 75 rpm is about 160 W (92 kg, crr 0.004, cw 0.19)', () => {
+  const w = sim.physics(0, 8, 0.004, 0.19, virtualSpeed(75, 1));
+  assert.ok(w > 155 && w < 168, 'got ' + w);
+});
+
+test('gear 12, flat, 90 rpm is about 45 km/h and 440 W', () => {
+  const speed = virtualSpeed(90, 12);
+  const w = sim.physics(0, 0, 0.004, 0.19, speed);
+  assert.ok(speed > 45 && speed < 46, 'speed ' + speed);
+  assert.ok(w > 425 && w < 455, 'got ' + w);
+});
+
+test('air drag is cw * v^2 (no extra 0.5 / air density)', () => {
+  const v = 10 / 0.2778; // 10 m/s in km/h
+  const flatNoRoll = sim.physics(0, 0, 0, 0.19, v); // only drag: F * v / e
+  const expected = (0.19 * 10 * 10 * 10) / 0.97;
+  assert.ok(Math.abs(flatNoRoll - expected) < 0.5, `${flatNoRoll} vs ${expected}`);
 });
 
 console.log(`\n${passed} test(s) passed${process.exitCode ? ', SOME FAILED' : ''}`);

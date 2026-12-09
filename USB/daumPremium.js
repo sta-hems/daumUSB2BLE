@@ -100,18 +100,42 @@ function esc2bin(arr) {
   return Uint8Array.from(res);
 }
 
-// Virtual gearbox for bikes that don't report/accept gears (no X70/M71): same maths as daumUSB.js -
-// speed [km/h] = rpm * gear ratio * wheel circumference [cm] * speedConversion
-function clampGear(gear) {
+// Virtual gearbox for bikes that don't report/accept gears (no X70/M71). It emulates a 1x12 gravel bike
+// (config.virtualGearbox: chainring / cogs), not the 28 real gears of the Daum, so shifting is limited to
+// 1..cogs.length. Speed [km/h] = rpm * ratio * wheel circumference [cm] * speedConversion, as in daumUSB.js.
+const DEFAULT_VIRTUAL_GEARBOX = {
+  chainring: 40,
+  cogs: [51, 45, 39, 33, 28, 24, 21, 18, 16, 14, 12, 10], // Shimano 10-51
+  defaultGear: 7,
+};
+
+function virtualGearbox() {
+  return { ...DEFAULT_VIRTUAL_GEARBOX, ...(config.virtualGearbox || {}) };
+}
+
+function virtualGearCount() {
+  return virtualGearbox().cogs.length;
+}
+
+// gear within 1..max; junk falls back to `fallback`
+function clampGear(gear, max = config.daumRanges.max_gear, fallback = config.premium.defaultGear) {
   const g = Math.round(Number(gear));
-  if (!Number.isFinite(g)) return config.premium.defaultGear;
-  return Math.min(config.daumRanges.max_gear, Math.max(config.daumRanges.min_gear, g));
+  if (!Number.isFinite(g)) return fallback;
+  return Math.min(max, Math.max(config.daumRanges.min_gear, g));
+}
+
+function clampVirtualGear(gear) {
+  return clampGear(gear, virtualGearCount(), virtualGearbox().defaultGear);
+}
+
+function virtualRatio(gear) {
+  const { chainring, cogs } = virtualGearbox();
+  return chainring / cogs[clampVirtualGear(gear) - 1];
 }
 
 function virtualSpeed(rpm, gear) {
-  const ratio = config.gearbox['g' + clampGear(gear)];
-  if (!ratio || !(rpm > 0)) return 0;
-  return rpm * ratio * config.gears.circumference * config.gears.speedConversion;
+  if (!(rpm > 0)) return 0;
+  return rpm * virtualRatio(gear) * config.gears.circumference * config.gears.speedConversion;
 }
 
 // X70 training data: time GS hr GS speed[m/s] GS slope% GS dist[m] GS rpm GS power GS physkJ GS realkJ GS torque GS gear+1 GS onOff GS rpmStatus
@@ -377,6 +401,7 @@ class DaumPremium {
    * Runs the Daum Premium startup sequence (Y00 -> V00 -> [setPerson] -> setGear -> poll X70)
    */
   async start() {
+    const isRestart = this.wasStarted; // reconnect / retry: keep the gear the rider picked meanwhile
     this.wasStarted = true;
     if (this.startRetryTimer) {
       clearTimeout(this.startRetryTimer);
@@ -404,12 +429,14 @@ class DaumPremium {
 
       if (!skipOptional) {
         try {
-          await this.setGear(config.premium.defaultGear);
+          await this.setGear(isRestart ? global.globalgear_daum : config.premium.defaultGear);
           this.emitter.emit('key', '[daumPremium.js] - setGear to default gear');
         } catch (err) {
           // some bikes/firmwares don't implement M71 - don't let that block ERG (S23) from working
           logger.warn('setGear failed: ' + err.message);
         }
+        // the 'default gear' above is meant for the real gearbox; the virtual one has its own start gear
+        if (this.useVirtualGear() && !isRestart) this.resetVirtualGear();
       }
 
       if (connId !== this.connectionId) return; // link dropped meanwhile; the reconnect re-runs start()
@@ -462,6 +489,8 @@ class DaumPremium {
           if (err.message !== 'ResponseTimeout') throw err;
           logger.warn('X70 not answered - falling back to X00+S21+S23 for this and future polls: ' + err.message);
           this.x70Supported = false;
+          // gear was still a real one (M71 worked) -> start the virtual gearbox at its own start gear
+          if (this.m71Supported !== false) this.resetVirtualGear();
           data = await this.getTrainingDataFallback();
         }
       }
@@ -793,10 +822,22 @@ class DaumPremium {
     return this.x70Supported === false || this.m71Supported === false;
   }
 
-  async setGear(gear) {
-    const gearVal = clampGear(gear);
+  // gears that can be selected: the real 1..28, or the virtual 1..cogs.length
+  gearRange() {
+    return {
+      min: config.daumRanges.min_gear,
+      max: this.useVirtualGear() ? virtualGearCount() : config.daumRanges.max_gear,
+    };
+  }
 
+  // back to the virtual start gear (only when it's ergoFACE's own gear, never a gear the user picked)
+  resetVirtualGear() {
+    global.globalgear_daum = virtualGearbox().defaultGear;
+  }
+
+  async setGear(gear) {
     if (!this.useVirtualGear()) {
+      const gearVal = clampGear(gear);
       try {
         const str = await this.send('M71', String(gearVal), { logString: 'setGear' });
         this.m71Supported = true;
@@ -810,8 +851,9 @@ class DaumPremium {
       }
     }
 
-    global.globalgear_daum = gearVal;
-    return gearVal;
+    const virtualGear = clampVirtualGear(gear);
+    global.globalgear_daum = virtualGear;
+    return virtualGear;
   }
 
   async getGear() {
@@ -863,7 +905,7 @@ class DaumPremium {
     const isPedalling = pedalRpm > 0;
     // no gear from the bike: use the virtual one, and derive the speed from cadence and gear (as Classic does)
     // instead of X00's speed, which doesn't reflect the gear ergoFACE shows
-    const gear = clampGear(global.globalgear_daum);
+    const gear = clampVirtualGear(global.globalgear_daum);
 
     return {
       ...control,
@@ -926,4 +968,4 @@ class DaumPremium {
 }
 
 module.exports = DaumPremium;
-module.exports.utils = { clampGear, virtualSpeed, buildMessage, checkSum, bin2esc, esc2bin, parseTrainingData, parseControlData, getPersonData, normalizePort };
+module.exports.utils = { clampGear, clampVirtualGear, virtualGearCount, virtualRatio, virtualSpeed, buildMessage, checkSum, bin2esc, esc2bin, parseTrainingData, parseControlData, getPersonData, normalizePort };
